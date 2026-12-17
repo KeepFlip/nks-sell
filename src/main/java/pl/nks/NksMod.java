@@ -43,6 +43,11 @@ public class NksMod implements ClientModInitializer {
                 return 1;
             }));
 
+            dispatcher.register(ClientCommandManager.literal("nks-status").executes(ctx -> {
+                Bot.status(MinecraftClient.getInstance());
+                return 1;
+            }));
+
             dispatcher.register(ClientCommandManager.literal("nks-skrzynia").executes(ctx -> {
                 MinecraftClient mc = MinecraftClient.getInstance();
                 if (mc.crosshairTarget != null && mc.crosshairTarget.getType() == HitResult.Type.BLOCK
