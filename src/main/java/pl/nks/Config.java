@@ -13,11 +13,11 @@ public class Config {
     public int price = 1400;
     public String webhook = "";
     /** komenda wystawiania, bez ukosnika */
-    public String sellCommand = "/wystaw";
+    public String sellCommand = "wystaw";
     public boolean hasChest = false;
     public int chestX, chestY, chestZ;
     /** przerwa miedzy wystawieniami (20 ticków = 1 sekunda) */
-    public int delayTicks = 100;
+    public int delayTicks = 40;
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     public static Config INSTANCE = load();
