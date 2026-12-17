@@ -59,7 +59,7 @@ public class SellScreen extends Screen {
         c.item = selectedId;
         c.save();
         if (client.player != null)
-            client.player.sendMessage(Text.literal("§6[NKS] §aZapisano: /wystawy " + c.amount + " " + c.price
+            client.player.sendMessage(Text.literal("§6[NKS] §aZapisano: /" + c.sellCommand + " " + c.amount + " " + c.price
                     + " (" + c.item + ")"), false);
         close();
     }
