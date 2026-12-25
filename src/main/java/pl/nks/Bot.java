@@ -16,11 +16,14 @@ import net.minecraft.util.ActionResult;
 import net.minecraft.util.Hand;
 import net.minecraft.util.Identifier;
 import net.minecraft.util.hit.BlockHitResult;
+import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.RaycastContext;
 
 public class Bot {
+    public static final String VERSION = "v2.1";
+
     private enum State { CHECK, LOOK, WAIT_CHEST, SELL }
 
     public static boolean running = false;
@@ -49,7 +52,7 @@ public class Bot {
         attempts = 0;
         savedPause = mc.options.pauseOnLostFocus;
         mc.options.pauseOnLostFocus = false;
-        msg(mc, "§aBot uruchomiony: " + c.amount + "x " + c.item + " za " + c.price
+        msg(mc, "§aBot " + VERSION + " uruchomiony: " + c.amount + "x " + c.item + " za " + c.price
                 + " (możesz zminimalizować Minecrafta)");
         Webhook.send("▶️ Bot uruchomiony: " + c.amount + "x " + c.item + " za " + c.price);
     }
@@ -87,13 +90,14 @@ public class Bot {
     public static void status(MinecraftClient mc) {
         if (mc.player == null) return;
         Config c = Config.INSTANCE;
-        msg(mc, "Działa: " + running + ", stan: " + state + ", przerwa: " + cooldown);
+        msg(mc, "Wersja: " + VERSION + ", działa: " + running + ", stan: " + state + ", przerwa: " + cooldown);
         msg(mc, "Przedmiot: " + c.item + ", w ekwipunku: " + count(mc.player, item()) + "/" + c.amount);
         msg(mc, "Komenda: /" + c.sellCommand + " " + c.amount + " " + c.price);
         if (c.hasChest) {
-            Vec3d ctr = Vec3d.ofCenter(new BlockPos(c.chestX, c.chestY, c.chestZ));
-            msg(mc, "Skrzynia: " + c.chestX + " " + c.chestY + " " + c.chestZ + ", odległość: "
-                    + String.format("%.1f", mc.player.getEyePos().distanceTo(ctr)));
+            BlockPos bp = new BlockPos(c.chestX, c.chestY, c.chestZ);
+            msg(mc, "Skrzynia: " + bp.toShortString() + ", odległość: "
+                    + String.format("%.1f", mc.player.getEyePos().distanceTo(Vec3d.ofCenter(bp)))
+                    + ", blok: " + mc.world.getBlockState(bp).getBlock().getName().getString());
         } else {
             msg(mc, "Skrzynia: nie ustawiona (/nks-skrzynia)");
         }
@@ -152,6 +156,29 @@ public class Bot {
         p.setPitch((float) -Math.toDegrees(Math.atan2(d.y, hd)));
     }
 
+    /**
+     * Robi prawdziwy raycast z oczu gracza w kilka punktow skrzyni i zwraca trafienie, ktore
+     * faktycznie laduje na skrzyni w zasiegu 4.5 bloku (tak jak klikniecie gracza). Null = nie da sie.
+     */
+    private static BlockHitResult findHit(MinecraftClient mc, ClientPlayerEntity p, BlockPos pos) {
+        Vec3d eye = p.getEyePos();
+        Vec3d c = Vec3d.ofCenter(pos);
+        double[][] offsets = {
+                {0, 0, 0}, {0.4, 0, 0}, {-0.4, 0, 0}, {0, 0.4, 0}, {0, -0.4, 0}, {0, 0, 0.4}, {0, 0, -0.4}
+        };
+        for (double[] o : offsets) {
+            Vec3d target = c.add(o[0], o[1], o[2]);
+            Vec3d end = eye.add(target.subtract(eye).normalize().multiply(6.0));
+            BlockHitResult h = mc.world.raycast(new RaycastContext(eye, end,
+                    RaycastContext.ShapeType.OUTLINE, RaycastContext.FluidHandling.NONE, p));
+            if (h.getType() == HitResult.Type.BLOCK && h.getBlockPos().equals(pos)
+                    && eye.distanceTo(h.getPos()) <= 4.5) {
+                return h;
+            }
+        }
+        return null;
+    }
+
     public static void tick(MinecraftClient mc) {
         if (!running) return;
         ClientPlayerEntity p = mc.player;
@@ -194,24 +221,34 @@ public class Bot {
                     return;
                 }
                 BlockPos pos = new BlockPos(cfg.chestX, cfg.chestY, cfg.chestZ);
-                double dist = p.getEyePos().distanceTo(Vec3d.ofCenter(pos));
-                if (dist > 5.0) {
-                    stop(mc, "Skrzynia jest za daleko (" + String.format("%.1f", dist) + " bloków).");
+                if (p.isSneaking()) {
+                    msg(mc, "§eNie trzymaj Shifta - skrzynka może się nie otworzyć.");
+                }
+                BlockHitResult hit = findHit(mc, p, pos);
+                if (hit == null) {
+                    attempts++;
+                    double dist = p.getEyePos().distanceTo(Vec3d.ofCenter(pos));
+                    String block = mc.world.getBlockState(pos).getBlock().getName().getString();
+                    msg(mc, "§cNie mogę dosięgnąć skrzyni (odległość " + String.format("%.1f", dist)
+                            + ", max 4.5; blok: " + block + "). Podejdź bliżej / sprawdź /nks-skrzynia.");
+                    if (attempts >= 3) stop(mc, "Skrzynia poza zasięgiem lub zasłonięta.");
+                    else cooldown = 40;
                     return;
                 }
-                lookAt(p, Vec3d.ofCenter(pos));
+                msg(mc, "Otwieram skrzynię " + pos.toShortString() + "...");
+                lookAt(p, hit.getPos());
                 state = State.LOOK;
-                cooldown = 3;
+                cooldown = 3; // rotacja musi dojsc do serwera przed klikniem
             }
             case LOOK -> {
                 BlockPos pos = new BlockPos(cfg.chestX, cfg.chestY, cfg.chestZ);
-                Vec3d c = Vec3d.ofCenter(pos);
-                Vec3d eye = p.getEyePos();
-                lookAt(p, c);
-                // klikamy w sciane skrzyni zwrocona do gracza
-                Direction face = Direction.getFacing(eye.x - c.x, eye.y - c.y, eye.z - c.z);
-                Vec3d hitPos = c.add(face.getOffsetX() * 0.5, face.getOffsetY() * 0.5, face.getOffsetZ() * 0.5);
-                BlockHitResult hit = new BlockHitResult(hitPos, face, pos, false);
+                BlockHitResult hit = findHit(mc, p, pos);
+                if (hit == null) {
+                    state = State.CHECK;
+                    cooldown = 5;
+                    return;
+                }
+                lookAt(p, hit.getPos());
                 ActionResult r = mc.interactionManager.interactBlock(p, Hand.MAIN_HAND, hit);
                 lastResult = r.toString();
                 state = State.WAIT_CHEST;
@@ -223,8 +260,9 @@ public class Bot {
                         || screen.getScreenHandler() == p.playerScreenHandler) {
                     if (--timeout <= 0) {
                         attempts++;
+                        msg(mc, "§cSkrzynka się nie otworzyła (wynik: " + lastResult + "), próba " + attempts + "/3.");
                         if (attempts >= 3) {
-                            stop(mc, "Nie udało się otworzyć skrzyni (wynik: " + lastResult + "). Sprawdź /nks-status.");
+                            stop(mc, "Serwer nie otworzył skrzynki. Sprawdź, czy otwiera się ręcznie i czy nie trzymasz Shifta.");
                         } else {
                             state = State.CHECK;
                             cooldown = 10;
@@ -256,7 +294,9 @@ public class Bot {
                 }
 
                 p.closeHandledScreen();
-                if (count(p, item) < cfg.amount) {
+                int have = count(p, item);
+                msg(mc, "Skrzynia: wzięto przedmioty, w ekwipunku " + have + "/" + cfg.amount);
+                if (have < cfg.amount) {
                     Webhook.send("⚠️ Skończyły się przedmioty w skrzyni (" + cfg.item + ").");
                     stop(mc, "Brak wystarczającej ilości przedmiotów w skrzyni.");
                     return;
@@ -265,7 +305,9 @@ public class Bot {
                 cooldown = 10;
             }
             case SELL -> {
-                p.networkHandler.sendChatCommand(cfg.sellCommand + " " + cfg.amount + " " + cfg.price);
+                String cmd = cfg.sellCommand + " " + cfg.amount + " " + cfg.price;
+                msg(mc, "Wysyłam: /" + cmd);
+                p.networkHandler.sendChatCommand(cmd);
                 Webhook.send("💰 Wystawiono " + cfg.amount + "x " + cfg.item + " za " + cfg.price);
                 state = State.CHECK;
                 cooldown = Math.max(5, cfg.delayTicks);
